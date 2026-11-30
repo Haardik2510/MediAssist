@@ -1,0 +1,477 @@
+/* ==========================================================================
+   MediAssist — Single-Page Marketing Site Styles
+   WCAG AA contrast, responsive 360px–1440px, transform/opacity only animations
+   ========================================================================== */
+
+:root {
+  --bg: #ffffff;
+  --surface: #f8fafc;
+  --surface-card: #ffffff;
+  --ink: #0f172a;
+  --ink-muted: #475569;
+  --accent: #c2410c;
+  --accent-hover: #9a3412;
+  --accent-soft: #fff7ed;
+  --border: #e2e8f0;
+  --cover-bg: #0b0e14;
+  --cover-ink: #f8fafc;
+  --cover-muted: #cbd5e1;
+  --focus-ring: #c2410c;
+  --radius: 16px;
+  --max-w: 1120px;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  scroll-behavior: smooth;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+}
+
+body {
+  margin: 0;
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  font-size: 1rem;
+  line-height: 1.6;
+  color: var(--ink);
+  background-color: var(--bg);
+  -webkit-font-smoothing: antialiased;
+}
+
+/* Focus states */
+:focus-visible {
+  outline: 3px solid var(--focus-ring);
+  outline-offset: 3px;
+}
+
+.container {
+  width: 100%;
+  max-width: var(--max-w);
+  margin: 0 auto;
+  padding: 0 1.25rem;
+}
+
+/* ==========================================================================
+   EFFECT 1: FULL-SCREEN DARK COVER & CLIP-PATH REVEAL
+   ========================================================================== */
+.intro-cover {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: grid;
+  place-items: center;
+  padding: 1.5rem;
+  background: radial-gradient(circle at 50% 42%, #181c26 0%, var(--cover-bg) 72%);
+  color: var(--cover-ink);
+  text-align: center;
+  will-change: clip-path, opacity;
+}
+
+.intro-cover.is-revealing .cover-inner {
+  opacity: 0;
+  transition: opacity 120ms ease-out;
+}
+
+.cover-inner {
+  max-width: 460px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1rem;
+}
+
+.cover-eyebrow {
+  margin: 0;
+  font-size: clamp(1.75rem, 4vw, 2.5rem);
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  color: var(--cover-ink);
+}
+
+.cover-sub {
+  margin: 0 0 0.75rem;
+  font-size: 1.0625rem;
+  color: var(--cover-muted);
+}
+
+.enter-btn {
+  appearance: none;
+  border: 2px solid #fb923c;
+  background-color: var(--accent);
+  color: #ffffff;
+  font: inherit;
+  font-size: 1.0625rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  padding: 0.85rem 2.5rem;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: transform 160ms ease, background-color 160ms ease;
+}
+
+.enter-btn:hover {
+  background-color: var(--accent-hover);
+  transform: translateY(-1px);
+}
+
+.enter-btn:active {
+  transform: translateY(0);
+}
+
+.enter-btn:focus-visible {
+  outline: 3px solid #fdba74;
+  outline-offset: 4px;
+}
+
+.cover-hint {
+  margin: 0.25rem 0 0;
+  font-size: 0.875rem;
+  color: var(--cover-muted);
+}
+
+/* ==========================================================================
+   HEADER & HERO
+   ========================================================================== */
+.site-header {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  background: rgba(255, 255, 255, 0.92);
+  backdrop-filter: blur(8px);
+  border-bottom: 1px solid var(--border);
+}
+
+.header-inner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 64px;
+}
+
+.brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.6rem;
+  text-decoration: none;
+  color: var(--ink);
+  font-weight: 700;
+  font-size: 1.125rem;
+  letter-spacing: -0.02em;
+}
+
+.brand-mark {
+  display: inline-grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  background-color: var(--accent);
+  color: #ffffff;
+  font-size: 1rem;
+  font-weight: 700;
+}
+
+.nav-list {
+  display: flex;
+  list-style: none;
+  gap: 1.5rem;
+  margin: 0;
+  padding: 0;
+}
+
+.nav-link {
+  color: var(--ink-muted);
+  text-decoration: none;
+  font-weight: 500;
+  font-size: 0.95rem;
+  padding: 0.25rem 0;
+}
+
+.nav-link:hover {
+  color: var(--accent);
+}
+
+.hero {
+  padding: clamp(3.5rem, 8vw, 6.5rem) 0 clamp(2.5rem, 6vw, 4.5rem);
+  background: linear-gradient(180deg, #fffaf5 0%, #ffffff 100%);
+  border-bottom: 1px solid var(--border);
+}
+
+.hero-inner {
+  max-width: 760px;
+}
+
+.hero-kicker {
+  margin: 0 0 0.75rem;
+  font-size: 0.875rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--accent);
+}
+
+.hero-title {
+  margin: 0 0 1.25rem;
+  font-size: clamp(2rem, 5.5vw, 3.5rem);
+  line-height: 1.12;
+  letter-spacing: -0.03em;
+  color: var(--ink);
+}
+
+.hero-title:focus {
+  outline: none;
+}
+
+.hero-title:focus-visible {
+  outline: 3px solid var(--focus-ring);
+  outline-offset: 6px;
+  border-radius: 6px;
+}
+
+.hero-lead {
+  margin: 0 0 2rem;
+  font-size: clamp(1.0625rem, 2.2vw, 1.25rem);
+  color: var(--ink-muted);
+  max-width: 60ch;
+}
+
+.btn-primary {
+  display: inline-block;
+  background-color: var(--accent);
+  color: #ffffff;
+  text-decoration: none;
+  font-weight: 600;
+  padding: 0.85rem 1.75rem;
+  border-radius: 999px;
+  transition: background-color 160ms ease, transform 160ms ease;
+}
+
+.btn-primary:hover {
+  background-color: var(--accent-hover);
+  transform: translateY(-1px);
+}
+
+/* ==========================================================================
+   EFFECT 2: MAC GENIE SCROLL FEATURE CARDS
+   ========================================================================== */
+.features-section {
+  padding: clamp(3rem, 7vw, 5.5rem) 0;
+  background-color: var(--surface);
+}
+
+.section-header {
+  max-width: 640px;
+  margin-bottom: 2.5rem;
+}
+
+.section-kicker {
+  margin: 0 0 0.5rem;
+  font-size: 0.8125rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--accent);
+}
+
+.section-title {
+  margin: 0 0 0.75rem;
+  font-size: clamp(1.5rem, 3.5vw, 2.25rem);
+  line-height: 1.2;
+  letter-spacing: -0.02em;
+  color: var(--ink);
+}
+
+.section-subtitle {
+  margin: 0;
+  color: var(--ink-muted);
+  font-size: 1.0625rem;
+}
+
+.cards-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 1.5rem;
+  max-width: 720px;
+  margin: 0 auto;
+}
+
+.genie-card {
+  position: relative;
+  border-radius: var(--radius);
+}
+
+/* Real semantic, selectable DOM layer */
+.card-semantic {
+  position: relative;
+  z-index: 2;
+  padding: clamp(1.35rem, 3.5vw, 2.25rem);
+  background-color: var(--surface-card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: 0 8px 24px -6px rgba(15, 23, 42, 0.08);
+}
+
+/* When 24 visual strips are mounted, keep semantic layer invisible for rendering
+   while keeping text selectable and readable by screen readers */
+.genie-card.has-strips .card-semantic {
+  background-color: transparent;
+  border-color: transparent;
+  box-shadow: none;
+  color: transparent;
+}
+
+.genie-card.has-strips .card-semantic .card-num,
+.genie-card.has-strips .card-semantic .card-tag,
+.genie-card.has-strips .card-semantic .card-title,
+.genie-card.has-strips .card-semantic .card-body {
+  color: transparent;
+  background-color: transparent;
+  border-color: transparent;
+}
+
+.genie-card.has-strips .card-semantic *::selection {
+  background: rgba(194, 65, 12, 0.22);
+  color: var(--ink);
+}
+
+.card-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 0.9rem;
+}
+
+.card-num {
+  font-size: 0.875rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--accent);
+}
+
+.card-tag {
+  font-size: 0.75rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  padding: 0.25rem 0.7rem;
+  border-radius: 999px;
+  background-color: var(--accent-soft);
+  color: var(--accent);
+  border: 1px solid #fed7aa;
+}
+
+.card-title {
+  margin: 0 0 0.6rem;
+  font-size: clamp(1.2rem, 2.6vw, 1.5rem);
+  line-height: 1.25;
+  letter-spacing: -0.015em;
+  color: var(--ink);
+}
+
+.card-body {
+  margin: 0;
+  font-size: 1rem;
+  color: var(--ink-muted);
+}
+
+/* 24 horizontal strips container */
+.genie-strips {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  user-select: none;
+  border-radius: var(--radius);
+}
+
+.genie-strip {
+  position: relative;
+  overflow: hidden;
+  width: 100%;
+  transform-origin: 0 0;
+}
+
+.cards-stack.is-animating .genie-strip {
+  will-change: transform;
+}
+
+.genie-strip-inner {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+}
+
+/* ==========================================================================
+   PRINCIPLES & FOOTER
+   ========================================================================== */
+.principles-section {
+  padding: clamp(3rem, 7vw, 5rem) 0;
+  background-color: var(--bg);
+  border-top: 1px solid var(--border);
+}
+
+.principles-inner {
+  max-width: 720px;
+}
+
+.principles-copy {
+  margin: 0;
+  color: var(--ink-muted);
+  font-size: 1.0625rem;
+}
+
+.site-footer {
+  padding: 2rem 0;
+  border-top: 1px solid var(--border);
+  background-color: var(--surface);
+}
+
+.footer-inner {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0.75rem 1.5rem;
+  font-size: 0.875rem;
+  color: var(--ink-muted);
+}
+
+.footer-brand,
+.footer-note {
+  margin: 0;
+}
+
+/* ==========================================================================
+   REDUCED MOTION
+   ========================================================================== */
+@media (prefers-reduced-motion: reduce) {
+  .intro-cover {
+    will-change: auto;
+    transition: opacity 150ms linear;
+  }
+
+  .enter-btn,
+  .btn-primary {
+    transition: none;
+  }
+
+  .genie-strips {
+    display: none;
+  }
+}
+
+@media (max-width: 480px) {
+  .nav-list {
+    gap: 1rem;
+  }
+}
+

@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>MediAssist — Calm Routine &amp; Reminder Companion</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <!-- Effect 1: Full-screen dark cover with centered Enter button -->
+  <div id="intro-cover" class="intro-cover" role="dialog" aria-modal="true" aria-labelledby="cover-title">
+    <div class="cover-inner">
+      <p id="cover-title" class="cover-eyebrow">MediAssist</p>
+      <p class="cover-sub">A calm, structured companion for everyday routines.</p>
+      <button id="enter-btn" class="enter-btn" type="button">
+        <span>Enter</span>
+      </button>
+      <p class="cover-hint">Press Enter or Space to continue</p>
+    </div>
+  </div>
+
+  <!-- Homepage content (always in DOM and accessible underneath) -->
+  <div id="page-shell" class="page-shell">
+    <header class="site-header">
+      <div class="container header-inner">
+        <a href="#main-heading" class="brand">
+          <span class="brand-mark" aria-hidden="true">M</span>
+          <span class="brand-name">MediAssist</span>
+        </a>
+        <nav aria-label="Primary navigation">
+          <ul class="nav-list">
+            <li><a href="#features" class="nav-link">Features</a></li>
+            <li><a href="#principles" class="nav-link">Principles</a></li>
+          </ul>
+        </nav>
+      </div>
+    </header>
+
+    <main id="main-content">
+      <section class="hero" aria-labelledby="main-heading">
+        <div class="container hero-inner">
+          <p class="hero-kicker">Everyday Routine Companion</p>
+          <h1 id="main-heading" class="hero-title" tabindex="-1">
+            Structured clarity for your daily schedule.
+          </h1>
+          <p class="hero-lead">
+            MediAssist brings together quiet reminders, organized timelines, and
+            thoughtful voice prompts in a clean space built for focus and ease.
+          </p>
+          <div class="hero-actions">
+            <a href="#features" class="btn-primary">Explore Features</a>
+          </div>
+        </div>
+      </section>
+
+      <!-- Effect 2: 6 Feature Cards in a vertical stack -->
+      <section id="features" class="features-section" aria-labelledby="features-heading">
+        <div class="container">
+          <div class="section-header">
+            <p class="section-kicker">Core Capabilities</p>
+            <h2 id="features-heading" class="section-title">Six pillars of a calmer day</h2>
+            <p class="section-subtitle">
+              Scroll through the stack below to see how each part fits into a quiet, dependable routine.
+            </p>
+          </div>
+
+          <div id="cards-stack" class="cards-stack">
+            <article class="genie-card" data-card-index="0">
+              <div class="card-semantic">
+                <div class="card-meta">
+                  <span class="card-num">01</span>
+                  <span class="card-tag">Capture</span>
+                </div>
+                <h3 class="card-title">Effortless Paper-to-List Capture</h3>
+                <p class="card-body">
+                  Turn printed schedules and handwritten notes into clean, readable daily checklists in seconds without tedious manual typing.
+                </p>
+              </div>
+            </article>
+
+            <article class="genie-card" data-card-index="1">
+              <div class="card-semantic">
+                <div class="card-meta">
+                  <span class="card-num">02</span>
+                  <span class="card-tag">Timing</span>
+                </div>
+                <h3 class="card-title">Thoughtful Morning-to-Night Slots</h3>
+                <p class="card-body">
+                  Group your daily items into natural morning, afternoon, evening, and bedtime windows that match how your day actually flows.
+                </p>
+              </div>
+            </article>
+
+            <article class="genie-card" data-card-index="2">
+              <div class="card-semantic">
+                <div class="card-meta">
+                  <span class="card-num">03</span>
+                  <span class="card-tag">Voice</span>
+                </div>
+                <h3 class="card-title">Hands-Free Voice Summaries</h3>
+                <p class="card-body">
+                  Listen to your upcoming schedule out loud or confirm completed tasks with simple spoken phrases when your hands are busy.
+                </p>
+              </div>
+            </article>
+
+            <article class="genie-card" data-card-index="3">
+              <div class="card-semantic">
+                <div class="card-meta">
+                  <span class="card-num">04</span>
+                  <span class="card-tag">Alerts</span>
+                </div>
+                <h3 class="card-title">Gentle, Context-Aware Nudges</h3>
+                <p class="card-body">
+                  Receive timely browser reminders with clear labels and quick snooze options so nothing important slips through the cracks.
+                </p>
+              </div>
+            </article>
+
+            <article class="genie-card" data-card-index="4">
+              <div class="card-semantic">
+                <div class="card-meta">
+                  <span class="card-num">05</span>
+                  <span class="card-tag">History</span>
+                </div>
+                <h3 class="card-title">Clear Day-by-Day Timeline</h3>
+                <p class="card-body">
+                  Review past days on an uncluttered calendar view to stay aware of your consistency and adjust upcoming routines calmly.
+                </p>
+              </div>
+            </article>
+
+            <article class="genie-card" data-card-index="5">
+              <div class="card-semantic">
+                <div class="card-meta">
+                  <span class="card-num">06</span>
+                  <span class="card-tag">Privacy</span>
+                </div>
+                <h3 class="card-title">Private &amp; Minimal by Design</h3>
+                <p class="card-body">
+                  Built with strict data minimization, zero third-party ad trackers, and complete user control over everything stored.
+                </p>
+              </div>
+            </article>
+          </div>
+        </div>
+      </section>
+
+      <section id="principles" class="principles-section" aria-labelledby="principles-heading">
+        <div class="container principles-inner">
+          <h2 id="principles-heading" class="section-title">Designed for everyday clarity</h2>
+          <p class="principles-copy">
+            MediAssist is an informational routine assistant focused on legibility, keyboard accessibility, and calm visual hierarchy across every screen size.
+          </p>
+        </div>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <div class="container footer-inner">
+        <p class="footer-brand">MediAssist &mdash; Public Landing Preview</p>
+        <p class="footer-note">Placeholder copy for demonstration purposes only.</p>
+      </div>
+    </footer>
+  </div>
+
+  <script src="main.js"></script>
+</body>
+</html>
+
