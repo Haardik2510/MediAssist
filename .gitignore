@@ -17,3 +17,12 @@ venv/
 # Temp
 *.tmp
 *~
+
+# Academic reports, synopsis & report assets (kept locally only)
+*.pdf
+*.docx
+finalsubmission_report_sem1.html
+generate_final_report.py
+build_screenshots.py
+static/demo_views.html
+report_assets/
