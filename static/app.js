@@ -17,15 +17,6 @@ const MediVoice = {
       load();
       if (window.speechSynthesis.onvoiceschanged !== undefined) window.speechSynthesis.onvoiceschanged = load;
     }
-    const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (SpeechRec) {
-      try {
-        this.recognition = new SpeechRec();
-        this.recognition.continuous = false;
-        this.recognition.interimResults = true;
-        this.recognition.lang = 'en-IN';
-      } catch(e) { this.recognition = null; }
-    }
   },
 
   cleanForSpeech(text) {
@@ -72,7 +63,7 @@ const MediVoice = {
     return 'speechSynthesis' in window && window.speechSynthesis.speaking;
   },
 
-  async startListening(cb = {}) {
+  startListening(cb = {}) {
     const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SpeechRec) {
       if (cb.onError) cb.onError('Speech recognition is not supported in this browser. You can type your command below or click a sample pill.');
@@ -82,17 +73,14 @@ const MediVoice = {
     this.stop();
     this.stopListening();
 
+    let rec;
     try {
-      if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
-        await navigator.mediaDevices.getUserMedia({ audio: true }).catch(() => {});
-      }
-    } catch(e) {}
-
-    try {
-      this.recognition = new SpeechRec();
-      this.recognition.continuous = false;
-      this.recognition.interimResults = true;
-      this.recognition.lang = 'en-IN';
+      rec = new SpeechRec();
+      rec.continuous = false;
+      rec.interimResults = true;
+      rec.maxAlternatives = 1;
+      rec.lang = 'en-IN';
+      this.recognition = rec;
     } catch(e) {
       if (cb.onError) cb.onError('Microphone initialization failed: ' + e.message);
       return;
@@ -102,48 +90,68 @@ const MediVoice = {
     const fab = $('#voice-fab');
     if (fab) fab.classList.add('listening');
 
-    this.recognition.onstart = () => {
+    let processed = false;
+    let latestTranscript = '';
+    let hadError = false;
+
+    rec.onstart = () => {
       this.isListening = true;
       if (cb.onStart) cb.onStart();
     };
 
-    let processed = false;
-    this.recognition.onresult = (e) => {
+    rec.onresult = (e) => {
       let interim = '', final = '';
-      for (let i = e.resultIndex; i < e.results.length; ++i) {
-        if (e.results[i].isFinal) final += e.results[i][0].transcript;
-        else interim += e.results[i][0].transcript;
+      for (let i = 0; i < e.results.length; ++i) {
+        const txt = e.results[i][0].transcript || '';
+        if (e.results[i].isFinal) final += txt;
+        else interim += txt;
       }
-      if (cb.onTranscript) cb.onTranscript(final || interim, !!final);
-      if (final && !processed) {
+      const combined = (final || interim).trim();
+      if (combined) latestTranscript = combined;
+      if (cb.onTranscript) cb.onTranscript(combined, !!final);
+      if (final.trim() && !processed) {
         processed = true;
         this.stopListening();
         this.processCommand(final.trim(), cb);
       }
     };
 
-    this.recognition.onerror = (e) => {
+    rec.onerror = (e) => {
+      hadError = true;
       this.isListening = false;
       if (fab) fab.classList.remove('listening');
+      if (e.error === 'aborted') return;
       let msg = 'Voice recognition error: ' + (e.error || 'try speaking again');
-      if (e.error === 'not-allowed') {
-        msg = 'Microphone permission blocked. Please enable microphone permissions in your browser address bar.';
+      if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
+        msg = 'Microphone permission blocked. Please allow microphone access in your browser address bar.';
       } else if (e.error === 'no-speech') {
-        msg = 'No speech detected. Tap "Start Listening" and speak clearly.';
+        msg = 'No speech detected. Click "Start Listening" and speak clearly.';
+      } else if (e.error === 'audio-capture') {
+        msg = 'No microphone found or it is in use by another app.';
+      } else if (e.error === 'network') {
+        msg = 'Speech service needs an internet connection in Chrome/Edge.';
       }
       if (cb.onError) cb.onError(msg);
     };
 
-    this.recognition.onend = () => {
+    rec.onend = () => {
       this.isListening = false;
+      if (this.recognition === rec) this.recognition = null;
       if (fab) fab.classList.remove('listening');
-      if (cb.onEnd) cb.onEnd();
+      if (!processed && latestTranscript) {
+        processed = true;
+        if (cb.onTranscript) cb.onTranscript(latestTranscript, true);
+        this.processCommand(latestTranscript, cb);
+        return;
+      }
+      if (cb.onEnd) cb.onEnd(!processed && !hadError && !latestTranscript);
     };
 
     try {
-      this.recognition.start();
+      rec.start();
     } catch(err) {
       this.isListening = false;
+      this.recognition = null;
       if (fab) fab.classList.remove('listening');
       if (cb.onError) cb.onError('Could not start microphone: ' + err.message);
     }
@@ -152,8 +160,10 @@ const MediVoice = {
   stopListening() {
     this.isListening = false;
     if (this.recognition) {
-      try { this.recognition.abort(); } catch(e) {}
+      const old = this.recognition;
       this.recognition = null;
+      old.onstart = old.onresult = old.onerror = old.onend = null;
+      try { old.abort(); } catch(e) {}
     }
     const fab = $('#voice-fab');
     if (fab) fab.classList.remove('listening');
@@ -853,6 +863,7 @@ function openVoiceAssistant() {
           }
         },
         onReply: (r, willSpeak) => {
+          status.textContent = 'Command processed.';
           replyBox.style.display = 'block';
           replyBox.innerHTML = `<b>MediAssist:</b> ${esc(r)}`;
           if (willSpeak) stopSpeech.style.display = 'inline-block';
@@ -863,10 +874,13 @@ function openVoiceAssistant() {
           micToggle.textContent = '🎙️ Start Listening';
           micToggle.classList.remove('danger');
         },
-        onEnd: () => {
+        onEnd: (silentEnd) => {
           wave.style.display = 'none';
           micToggle.textContent = '🎙️ Start Listening';
           micToggle.classList.remove('danger');
+          if (silentEnd) {
+            status.textContent = 'No speech detected. Click "Start Listening" and speak clearly, or type a command below.';
+          }
         }
       });
     }
