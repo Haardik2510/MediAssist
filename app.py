@@ -1368,7 +1368,49 @@ def cfg():
         plausible=os.getenv("PLAUSIBLE_DOMAIN") or None,
         google_maps_key=os.getenv("GOOGLE_MAPS_KEY") or None,
         geoapify_key=os.getenv("GEOAPIFY_KEY") or None,
+        voice_fallback=bool(os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")),
     )
+
+
+@app.post("/api/voice/transcribe")
+@auth
+@limiter.limit("20 per minute")
+def voice_transcribe():
+    gemini_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
+    if not gemini_key:
+        return jsonify(error="Server voice transcription is not configured."), 503
+    f = request.files.get("audio")
+    if not f:
+        return jsonify(error="No audio file provided."), 400
+    audio_bytes = f.read()
+    if not audio_bytes or len(audio_bytes) > 4 * 1024 * 1024:
+        return jsonify(error="Audio clip is empty or exceeds 4MB limit."), 400
+    mime_type = (f.mimetype or "audio/webm").split(";")[0].strip()
+    b64_audio = base64.b64encode(audio_bytes).decode("utf-8")
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key={gemini_key}"
+    payload = {
+        "contents": [{
+            "parts": [
+                {"text": "Transcribe the exact spoken words from this audio clip. Return ONLY the plain transcript text, nothing else."},
+                {"inline_data": {"mime_type": mime_type, "data": b64_audio}},
+            ]
+        }],
+        "generationConfig": {"temperature": 0.0, "maxOutputTokens": 120},
+    }
+    try:
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        text = data["candidates"][0]["content"]["parts"][0]["text"].strip()
+        return jsonify(transcript=text)
+    except Exception as ex:
+        app.logger.warning("Voice transcribe error: %s", ex)
+        return jsonify(error="Could not transcribe audio."), 502
 
 @app.post("/api/log")
 def clientlog():

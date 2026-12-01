@@ -63,23 +63,28 @@ const MediVoice = {
     return 'speechSynthesis' in window && window.speechSynthesis.speaking;
   },
 
-  startListening(cb = {}) {
+  startListening(cb = {}, retryLang = null) {
     const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SpeechRec) {
-      if (cb.onError) cb.onError('Speech recognition is not supported in this browser. You can type your command below or click a sample pill.');
+      if (window._voiceFallbackAvailable && navigator.mediaDevices && window.MediaRecorder) {
+        this.recordFallback(cb);
+        return;
+      }
+      if (cb.onError) cb.onError('Speech recognition is not supported in this browser. Type your command below or click a quick command pill.');
       return;
     }
 
     this.stop();
     this.stopListening();
 
+    const activeLang = retryLang || 'en-IN';
     let rec;
     try {
       rec = new SpeechRec();
       rec.continuous = false;
       rec.interimResults = true;
       rec.maxAlternatives = 1;
-      rec.lang = 'en-IN';
+      rec.lang = activeLang;
       this.recognition = rec;
     } catch(e) {
       if (cb.onError) cb.onError('Microphone initialization failed: ' + e.message);
@@ -93,6 +98,7 @@ const MediVoice = {
     let processed = false;
     let latestTranscript = '';
     let hadError = false;
+    let retrying = false;
 
     rec.onstart = () => {
       this.isListening = true;
@@ -121,6 +127,21 @@ const MediVoice = {
       this.isListening = false;
       if (fab) fab.classList.remove('listening');
       if (e.error === 'aborted') return;
+
+      if (e.error === 'network' && !retryLang) {
+        retrying = true;
+        this.stopListening();
+        this.startListening(cb, 'en-US');
+        return;
+      }
+
+      if (e.error === 'network' && window._voiceFallbackAvailable && navigator.mediaDevices && window.MediaRecorder) {
+        retrying = true;
+        this.stopListening();
+        this.recordFallback(cb);
+        return;
+      }
+
       let msg = 'Voice recognition error: ' + (e.error || 'try speaking again');
       if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
         msg = 'Microphone permission blocked. Please allow microphone access in your browser address bar.';
@@ -129,12 +150,13 @@ const MediVoice = {
       } else if (e.error === 'audio-capture') {
         msg = 'No microphone found or it is in use by another app.';
       } else if (e.error === 'network') {
-        msg = 'Speech service needs an internet connection in Chrome/Edge.';
+        msg = 'Browser speech service is unreachable (common in Brave or offline/firewalled networks). Type your command below or click a quick command pill.';
       }
       if (cb.onError) cb.onError(msg);
     };
 
     rec.onend = () => {
+      if (retrying) return;
       this.isListening = false;
       if (this.recognition === rec) this.recognition = null;
       if (fab) fab.classList.remove('listening');
@@ -157,8 +179,63 @@ const MediVoice = {
     }
   },
 
+  async recordFallback(cb = {}) {
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const chunks = [];
+      const mr = new MediaRecorder(stream);
+      this._mediaRecorder = mr;
+      this._mediaStream = stream;
+      this.isListening = true;
+      if (cb.onStart) cb.onStart();
+
+      mr.ondataavailable = (ev) => { if (ev.data && ev.data.size > 0) chunks.push(ev.data); };
+      mr.onstop = async () => {
+        stream.getTracks().forEach(t => t.stop());
+        this._mediaRecorder = null;
+        this._mediaStream = null;
+        this.isListening = false;
+        if (cb.onEnd) cb.onEnd(false);
+        if (!chunks.length) return;
+        const blob = new Blob(chunks, { type: mr.mimeType || 'audio/webm' });
+        const fd = new FormData();
+        fd.append('audio', blob, 'command.webm');
+        try {
+          const res = await api('/voice/transcribe', { method: 'POST', body: fd });
+          const t = (res && res.transcript || '').trim();
+          if (t) {
+            if (cb.onTranscript) cb.onTranscript(t, true);
+            this.processCommand(t, cb);
+          } else if (cb.onError) {
+            cb.onError('Could not hear any command. Try typing below.');
+          }
+        } catch(err) {
+          if (cb.onError) cb.onError(err.message || 'Voice transcription failed.');
+        }
+      };
+      mr.start();
+      this._fallbackTimer = window.setTimeout(() => {
+        if (mr.state === 'recording') mr.stop();
+      }, 5000);
+    } catch(err) {
+      this.isListening = false;
+      if (cb.onError) cb.onError('Microphone access denied or unavailable. Type your command below.');
+    }
+  },
+
   stopListening() {
     this.isListening = false;
+    if (this._fallbackTimer) {
+      clearTimeout(this._fallbackTimer);
+      this._fallbackTimer = null;
+    }
+    if (this._mediaRecorder && this._mediaRecorder.state === 'recording') {
+      try { this._mediaRecorder.stop(); } catch(e) {}
+    }
+    if (this._mediaStream) {
+      try { this._mediaStream.getTracks().forEach(t => t.stop()); } catch(e) {}
+      this._mediaStream = null;
+    }
     if (this.recognition) {
       const old = this.recognition;
       this.recognition = null;
@@ -245,7 +322,7 @@ const MediVoice = {
 };
 MediVoice.init();
 // analytics + error tracking (client): privacy-friendly, only if configured
-fetch('/config.json').then(r=>r.ok?r.json():{}).then(c=>{if(c.plausible){const s=document.createElement('script');s.defer=1;s.dataset.domain=c.plausible;s.src='https://plausible.io/js/script.js';document.head.append(s)}}).catch(()=>{});
+fetch('/config.json').then(r=>r.ok?r.json():{}).then(c=>{window._voiceFallbackAvailable=!!c.voice_fallback;if(c.plausible){const s=document.createElement('script');s.defer=1;s.dataset.domain=c.plausible;s.src='https://plausible.io/js/script.js';document.head.append(s)}}).catch(()=>{});
 addEventListener('error',e=>navigator.sendBeacon&&navigator.sendBeacon('/api/log',JSON.stringify({m:e.message})));
 // mouse effects: spotlight glow + per-card hover light (60fps throttled)
 let _mTick=false;
@@ -873,6 +950,9 @@ function openVoiceAssistant() {
           status.textContent = err;
           micToggle.textContent = '🎙️ Start Listening';
           micToggle.classList.remove('danger');
+          if (textInput && String(err).toLowerCase().includes('type your command')) {
+            textInput.focus();
+          }
         },
         onEnd: (silentEnd) => {
           wave.style.display = 'none';
