@@ -689,14 +689,22 @@ async function scan(e){
     }
     $('#draft').innerHTML = `<p><b>Prescription read successfully:</b> Review and correct before saving:</p>${d.medicines.map((x,i)=>`<div class=grid style="margin:8px 0"><input value="${esc(x.name)}" data-i=${i} data-k=name placeholder="Medicine name"><input value="${esc(x.strength)}" data-i=${i} data-k=strength placeholder="Strength (e.g. 500mg)"><input value="${x.times.join(',')}" data-i=${i} data-k=times placeholder="Times (08:00, 20:00)"><input type=number min=1 max=365 value=${x.days} data-i=${i} data-k=days placeholder="Days"></div>`).join('')}<button class=btn id=save>Confirm and save</button>`;
     $('#save').onclick = async () => {
+      const saveBtn = $('#save');
+      if (saveBtn.disabled) return;
+      saveBtn.disabled = true;
+      saveBtn.innerHTML = '<span class=spin></span> Saving schedule...';
+      $('#serr').textContent = '';
       const meds = d.medicines.map((x,i)=>{
         const g = k => $(`[data-i="${i}"][data-k=${k}]`).value;
         return { ...x, name: g('name'), strength: g('strength'), times: g('times').split(',').map(s=>s.trim()), days: +g('days') };
       });
       try {
         await api('/prescriptions', { body: { raw: d.raw, medicines: meds } });
-        routes.dash();
+        saveBtn.textContent = 'Saved!';
+        requestAnimationFrame(() => routes.dash());
       } catch(x) {
+        saveBtn.disabled = false;
+        saveBtn.textContent = 'Confirm and save';
         $('#serr').textContent = x.message;
       }
     };

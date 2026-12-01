@@ -176,6 +176,10 @@ class SupabaseDB:
             "med_id": med_id, "user_id": str(uid), "due": due, "status": "pending"
         }).execute()
 
+    def save_doses_batch(self, rows):
+        for i in range(0, len(rows), 500):
+            self.sb.table("doses").insert(rows[i:i + 500]).execute()
+
     def get_medicines(self, uid):
         r = self.sb.table("medicines").select("id,name,strength,freq,times,days,confidence") \
             .eq("user_id", str(uid)).order("id", desc=True).execute()
@@ -926,38 +930,48 @@ def save_rx():
     if not meds:
         return jsonify(error="Add at least one medicine before saving."), 400
 
+    parsed_meds = []
+    for m in meds:
+        name = str(m.get("name", "")).strip()[:60]
+        times = [t for t in m.get("times", []) if re.match(r"^\d\d:\d\d$", str(t))]
+        if not name or not times:
+            return jsonify(error="Every medicine needs a name and at least one valid time."), 400
+        days = max(1, min(int(m.get("days") or 5), 365))
+        confidence = float(m.get("confidence", 1.0))
+        parsed_meds.append((
+            name, str(m.get("strength", ""))[:20],
+            str(m.get("freq", ""))[:10], times, days, confidence
+        ))
+
+    now_dt = datetime.now()
+    date_strs = [(now_dt + timedelta(days=n)).strftime("%Y-%m-%d ") for n in range(max(x[4] for x in parsed_meds))]
+
     if USE_SUPABASE:
         rx_id = sdb.save_prescription(u, d.get("raw", ""))
-        for m in meds:
-            name = str(m.get("name", "")).strip()[:60]
-            times = [t for t in m.get("times", []) if re.match(r"^\d\d:\d\d$", str(t))]
-            if not name or not times:
-                return jsonify(error="Every medicine needs a name and at least one valid time."), 400
-            days = max(1, min(int(m.get("days") or 5), 365))
-            confidence = float(m.get("confidence", 1.0))
-            mid = sdb.save_medicine(rx_id, u, name, str(m.get("strength", ""))[:20],
-                                     str(m.get("freq", ""))[:10], json.dumps(times), days, confidence)
+        dose_rows = []
+        for name, strength, freq, times, days, confidence in parsed_meds:
+            mid = sdb.save_medicine(rx_id, u, name, strength, freq, json.dumps(times), days, confidence)
             for n in range(days):
+                ds = date_strs[n]
                 for t in times:
-                    sdb.save_dose(mid, u, (datetime.now() + timedelta(days=n)).strftime("%Y-%m-%d ") + t)
+                    dose_rows.append({"med_id": mid, "user_id": str(u), "due": ds + t, "status": "pending"})
+        if dose_rows:
+            sdb.save_doses_batch(dose_rows)
     else:
+        db = _sqlite()
         rx = q("INSERT INTO prescriptions(user_id,raw,created) VALUES(?,?,?)",
                (u, d.get("raw", "")[:5000], datetime.utcnow().isoformat())).lastrowid
-        for m in meds:
-            name = str(m.get("name", "")).strip()[:60]
-            times = [t for t in m.get("times", []) if re.match(r"^\d\d:\d\d$", str(t))]
-            if not name or not times:
-                return jsonify(error="Every medicine needs a name and at least one valid time."), 400
-            days = max(1, min(int(m.get("days") or 5), 365))
-            confidence = float(m.get("confidence", 1.0))
+        dose_rows = []
+        for name, strength, freq, times, days, confidence in parsed_meds:
             mid = q("INSERT INTO medicines(rx_id,user_id,name,strength,freq,times,days,confidence) VALUES(?,?,?,?,?,?,?,?)",
-                     (rx, u, name, str(m.get("strength", ""))[:20],
-                      str(m.get("freq", ""))[:10], json.dumps(times), days, confidence)).lastrowid
+                     (rx, u, name, strength, freq, json.dumps(times), days, confidence)).lastrowid
             for n in range(days):
+                ds = date_strs[n]
                 for t in times:
-                    q("INSERT INTO doses(med_id,user_id,due) VALUES(?,?,?)",
-                      (mid, u, (datetime.now() + timedelta(days=n)).strftime("%Y-%m-%d ") + t))
-        _sqlite().commit()
+                    dose_rows.append((mid, u, ds + t))
+        if dose_rows:
+            db.executemany("INSERT INTO doses(med_id,user_id,due) VALUES(?,?,?)", dose_rows)
+        db.commit()
     return jsonify(ok=True)
 
 
