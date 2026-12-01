@@ -440,6 +440,13 @@ const routes={
   </div>
   <div id=map hidden></div>
   <div id=map-status></div>
+
+  <h2>Telegram Bot</h2>
+  <div class=card id=tg-card>
+    <p style="margin:0 0 10px;color:var(--mut)">Scan prescriptions and receive dose reminders directly inside Telegram.</p>
+    <div id=tg-status-box><span class=spin></span> Checking Telegram connection...</div>
+  </div>
+
   <h2>Account</h2><button class="btn danger" id=del>Delete my account</button></section>`;
 
   $('#img').onchange=scan;const cam=$('#cam');if(cam)cam.onchange=scan;
@@ -641,6 +648,35 @@ const routes={
   const btnReload=$('#btn-reload-summary');
   if(btnReload)btnReload.onclick=loadSummary;
   loadSummary();
+
+  const loadTelegramStatus=async()=>{
+    const box=$('#tg-status-box');
+    if(!box)return;
+    try{
+      const st=await api('/telegram/status');
+      if(st.linked){
+        const who=st.telegram_username?` (@${esc(st.telegram_username)})`:'';
+        box.innerHTML=`<p class=ok style="margin:0 0 10px">Connected to Telegram${who}.</p><button class="btn ghost sm" id=tg-unlink>Disconnect Telegram</button>`;
+        $('#tg-unlink').onclick=async()=>{
+          await api('/telegram/unlink',{method:'POST',body:{}});
+          loadTelegramStatus();
+        };
+      }else{
+        box.innerHTML=`<button class="btn sm" id=tg-connect>Connect Telegram</button><div id=tg-link-result style="margin-top:10px"></div>`;
+        $('#tg-connect').onclick=async()=>{
+          const resBox=$('#tg-link-result');
+          resBox.innerHTML='<span class=spin></span> Generating link code...';
+          try{
+            const lc=await api('/telegram/link-code',{method:'POST',body:{}});
+            const deep=lc.deep_link?`<a class="btn sm" style="margin-right:8px" href="${esc(lc.deep_link)}" target=_blank rel=noopener>Open in Telegram</a>`:'';
+            resBox.innerHTML=`<p style="margin:6px 0">Send <code>/link ${esc(lc.code)}</code> to your MediAssist Telegram bot (expires in ${lc.expires_minutes} min):</p>${deep}<button class="btn ghost sm" id=tg-refresh>Check Status</button>`;
+            $('#tg-refresh').onclick=loadTelegramStatus;
+          }catch(err){resBox.innerHTML=`<p class=err>${esc(err.message)}</p>`;}
+        };
+      }
+    }catch(err){box.innerHTML=`<p class=err>${esc(err.message)}</p>`;}
+  };
+  loadTelegramStatus();
 
   $('#del').onclick=async()=>{if(confirm('Permanently delete your account and all data?')){await api('/account',{method:'DELETE'});user=null;nav();location.hash='#/'}};
   if(!user.onboarded)onboard();remind()},

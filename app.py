@@ -125,6 +125,8 @@ CREATE TABLE IF NOT EXISTS tokens(token TEXT PRIMARY KEY, user_id INT, kind TEXT
 CREATE TABLE IF NOT EXISTS prescriptions(id INTEGER PRIMARY KEY, user_id INT, raw TEXT, created TEXT);
 CREATE TABLE IF NOT EXISTS medicines(id INTEGER PRIMARY KEY, rx_id INT, user_id INT, name TEXT, strength TEXT, freq TEXT, times TEXT, days INT, confidence REAL DEFAULT 1.0);
 CREATE TABLE IF NOT EXISTS doses(id INTEGER PRIMARY KEY, med_id INT, user_id INT, due TEXT, status TEXT DEFAULT 'pending');
+CREATE TABLE IF NOT EXISTS telegram_links(chat_id TEXT PRIMARY KEY, user_id INT, username TEXT, created TEXT);
+CREATE TABLE IF NOT EXISTS telegram_drafts(chat_id TEXT PRIMARY KEY, raw TEXT, medicines TEXT, created TEXT);
 """
 
 def _sqlite():
@@ -293,7 +295,7 @@ def auth(f):
 # ─── Middleware ───────────────────────────────────────────────────────────────
 @app.before_request
 def csrf():
-    if request.method in ("POST", "PUT", "DELETE") and request.path != "/api/log" \
+    if request.method in ("POST", "PUT", "DELETE") and request.path not in ("/api/log", "/api/telegram/webhook", "/api/telegram/notify-due") \
             and request.headers.get("X-Requested-With") != "fetch":
         return jsonify(error="Invalid request."), 400
 
@@ -864,33 +866,22 @@ Only return the valid JSON array without surrounding markdown."""
         return parsed if isinstance(parsed, list) else []
 
 
-@app.post("/api/scan")
-@auth
-@limiter.limit("60/hour")
-def scan():
-    f = request.files.get("image")
-    if not f:
-        return jsonify(error="Upload a valid prescription image (JPG or PNG)."), 400
-
-    img_bytes = f.read()
-
-    # Optional Google Gemini Vision if configured on Render
+def _extract_medicines_from_bytes(img_bytes):
+    """Run Gemini Vision (if configured) or OpenCV + Tesseract OCR + clinical parser."""
     gemini_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
     if gemini_key:
         try:
             gem_meds = call_gemini_vision_ocr(img_bytes, gemini_key)
             if gem_meds and len(gem_meds) >= 1:
-                return jsonify(raw="Extracted with Google Gemini Vision", medicines=gem_meds)
+                return "Extracted with Google Gemini Vision", gem_meds, None
         except Exception as gem_err:
             print("[MediAssist] Gemini vision notice:", gem_err)
 
     result = preprocess_image(img_bytes)
     if result is None:
-        return jsonify(error="Upload a valid prescription image (JPG or PNG)."), 400
+        return None, None, "Upload a valid prescription image (JPG or PNG)."
 
     img_otsu, img_adaptive = result
-
-    # Ultra-fast single pass (~0.25s)
     raw = ""
     meds = []
     try:
@@ -899,11 +890,9 @@ def scan():
     except Exception:
         pass
 
-    # Instant exit if medicines detected
     if meds:
-        return jsonify(raw=raw, medicines=meds)
+        return raw, meds, None
 
-    # Adaptive fallback for low contrast handwritten ink
     try:
         raw_ad = pytesseract.image_to_string(img_adaptive)
         meds_ad = parse(raw_ad)
@@ -916,9 +905,58 @@ def scan():
         try:
             pytesseract.get_tesseract_version()
         except Exception:
-            return jsonify(error="OCR engine unavailable on the server. Install Tesseract."), 503
+            return None, None, "OCR engine unavailable on the server. Install Tesseract."
 
+    return raw, meds, None
+
+
+@app.post("/api/scan")
+@auth
+@limiter.limit("60/hour")
+def scan():
+    f = request.files.get("image")
+    if not f:
+        return jsonify(error="Upload a valid prescription image (JPG or PNG)."), 400
+
+    img_bytes = f.read()
+    raw, meds, err = _extract_medicines_from_bytes(img_bytes)
+    if err:
+        code = 503 if "unavailable" in err else 400
+        return jsonify(error=err), code
     return jsonify(raw=raw, medicines=meds)
+
+
+def _commit_prescription(u, raw_text, parsed_meds):
+    """Persist validated medicines and batch-insert all scheduled doses."""
+    now_dt = datetime.now()
+    date_strs = [(now_dt + timedelta(days=n)).strftime("%Y-%m-%d ") for n in range(max(x[4] for x in parsed_meds))]
+
+    if USE_SUPABASE:
+        rx_id = sdb.save_prescription(u, raw_text)
+        dose_rows = []
+        for name, strength, freq, times, days, confidence in parsed_meds:
+            mid = sdb.save_medicine(rx_id, u, name, strength, freq, json.dumps(times), days, confidence)
+            for n in range(days):
+                ds = date_strs[n]
+                for t in times:
+                    dose_rows.append({"med_id": mid, "user_id": str(u), "due": ds + t, "status": "pending"})
+        if dose_rows:
+            sdb.save_doses_batch(dose_rows)
+    else:
+        db = _sqlite()
+        rx = q("INSERT INTO prescriptions(user_id,raw,created) VALUES(?,?,?)",
+               (u, raw_text[:5000], datetime.utcnow().isoformat())).lastrowid
+        dose_rows = []
+        for name, strength, freq, times, days, confidence in parsed_meds:
+            mid = q("INSERT INTO medicines(rx_id,user_id,name,strength,freq,times,days,confidence) VALUES(?,?,?,?,?,?,?,?)",
+                     (rx, u, name, strength, freq, json.dumps(times), days, confidence)).lastrowid
+            for n in range(days):
+                ds = date_strs[n]
+                for t in times:
+                    dose_rows.append((mid, u, ds + t))
+        if dose_rows:
+            db.executemany("INSERT INTO doses(med_id,user_id,due) VALUES(?,?,?)", dose_rows)
+        db.commit()
 
 
 @app.post("/api/prescriptions")
@@ -943,35 +981,7 @@ def save_rx():
             str(m.get("freq", ""))[:10], times, days, confidence
         ))
 
-    now_dt = datetime.now()
-    date_strs = [(now_dt + timedelta(days=n)).strftime("%Y-%m-%d ") for n in range(max(x[4] for x in parsed_meds))]
-
-    if USE_SUPABASE:
-        rx_id = sdb.save_prescription(u, d.get("raw", ""))
-        dose_rows = []
-        for name, strength, freq, times, days, confidence in parsed_meds:
-            mid = sdb.save_medicine(rx_id, u, name, strength, freq, json.dumps(times), days, confidence)
-            for n in range(days):
-                ds = date_strs[n]
-                for t in times:
-                    dose_rows.append({"med_id": mid, "user_id": str(u), "due": ds + t, "status": "pending"})
-        if dose_rows:
-            sdb.save_doses_batch(dose_rows)
-    else:
-        db = _sqlite()
-        rx = q("INSERT INTO prescriptions(user_id,raw,created) VALUES(?,?,?)",
-               (u, d.get("raw", "")[:5000], datetime.utcnow().isoformat())).lastrowid
-        dose_rows = []
-        for name, strength, freq, times, days, confidence in parsed_meds:
-            mid = q("INSERT INTO medicines(rx_id,user_id,name,strength,freq,times,days,confidence) VALUES(?,?,?,?,?,?,?,?)",
-                     (rx, u, name, strength, freq, json.dumps(times), days, confidence)).lastrowid
-            for n in range(days):
-                ds = date_strs[n]
-                for t in times:
-                    dose_rows.append((mid, u, ds + t))
-        if dose_rows:
-            db.executemany("INSERT INTO doses(med_id,user_id,due) VALUES(?,?,?)", dose_rows)
-        db.commit()
+    _commit_prescription(u, d.get("raw", ""), parsed_meds)
     return jsonify(ok=True)
 
 
@@ -1425,6 +1435,396 @@ def voice_transcribe():
     except Exception as ex:
         app.logger.warning("Voice transcribe error: %s", ex)
         return jsonify(error="Could not transcribe audio."), 502
+
+# ─── Telegram Bot Pipeline ────────────────────────────────────────────────────
+def _tg_token():
+    return os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+
+
+def _tg_api(method, payload=None):
+    token = _tg_token()
+    if not token:
+        return None
+    url = f"https://api.telegram.org/bot{token}/{method}"
+    data = json.dumps(payload or {}).encode("utf-8")
+    req = urllib.request.Request(
+        url, data=data, headers={"Content-Type": "application/json"}, method="POST"
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=12) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except Exception as ex:
+        app.logger.warning("Telegram API (%s) error: %s", method, ex)
+        return None
+
+
+def _tg_send(chat_id, text, reply_markup=None):
+    payload = {"chat_id": str(chat_id), "text": text, "parse_mode": "HTML"}
+    if reply_markup:
+        payload["reply_markup"] = reply_markup
+    return _tg_api("sendMessage", payload)
+
+
+def _tg_download_file(file_id):
+    token = _tg_token()
+    if not token:
+        return None
+    info = _tg_api("getFile", {"file_id": file_id})
+    if not info or not info.get("ok"):
+        return None
+    fpath = info["result"]["file_path"]
+    url = f"https://api.telegram.org/file/bot{token}/{fpath}"
+    try:
+        with urllib.request.urlopen(url, timeout=15) as resp:
+            return resp.read()
+    except Exception as ex:
+        app.logger.warning("Telegram file download error: %s", ex)
+        return None
+
+
+def _tg_resolve_user(chat_id, username=None):
+    cid = str(chat_id)
+    row = q("SELECT user_id FROM telegram_links WHERE chat_id=?", (cid,)).fetchone()
+    if row:
+        return row["user_id"]
+    email = f"tg_{cid}@telegram.mediassist"
+    u = q("SELECT id FROM users WHERE email=?", (email,)).fetchone()
+    if not u:
+        pw = generate_password_hash(secrets.token_urlsafe(16))
+        uid = q("INSERT INTO users(email,pw,verified,onboarded,created) VALUES(?,?,1,1,?)",
+                (email, pw, datetime.utcnow().isoformat())).lastrowid
+        _sqlite().commit()
+    else:
+        uid = u["id"]
+    q("INSERT OR REPLACE INTO telegram_links(chat_id,user_id,username,created) VALUES(?,?,?,?)",
+      (cid, uid, (username or "")[:64], datetime.utcnow().isoformat()))
+    _sqlite().commit()
+    return uid
+
+
+def _tg_format_schedule(uid):
+    rows = q(
+        "SELECT name,strength,freq,times,days FROM medicines WHERE user_id=? ORDER BY id DESC",
+        (uid,),
+    ).fetchall()
+    if not rows:
+        return "You have no active medicines yet.\n\nSend a prescription photo here to scan and save your schedule!"
+    lines = ["<b>Your Active Medicine Schedule:</b>\n"]
+    for i, r in enumerate(rows, 1):
+        times = json.loads(r["times"]) if isinstance(r["times"], str) else r["times"]
+        strength = f" {r['strength']}" if r["strength"] else ""
+        lines.append(f"{i}. <b>{r['name']}</b>{strength} — {', '.join(times)} ({r['days']}d)")
+    today_prefix = datetime.now().strftime("%Y-%m-%d")
+    pending = q(
+        "SELECT d.id,d.due,m.name FROM doses d JOIN medicines m ON m.id=d.med_id "
+        "WHERE d.user_id=? AND d.status='pending' AND d.due LIKE ? ORDER BY d.due LIMIT 5",
+        (uid, f"{today_prefix}%"),
+    ).fetchall()
+    if pending:
+        lines.append("\n<b>Upcoming Today:</b>")
+        for p in pending:
+            lines.append(f"• {p['due'][11:]} — {p['name']}")
+    return "\n".join(lines)
+
+
+def _tg_handle_text(chat_id, uid, text, username=None):
+    raw_txt = (text or "").strip()
+    low = raw_txt.lower()
+
+    if low.startswith("/start") or low.startswith("/link"):
+        parts = raw_txt.split(maxsplit=1)
+        if len(parts) == 2 and parts[1].strip():
+            code = parts[1].strip().upper()
+            tok = q(
+                "SELECT user_id, expires FROM tokens WHERE token=? AND kind='tg_link'",
+                (code,),
+            ).fetchone()
+            if tok and tok["expires"] >= datetime.utcnow().isoformat():
+                q("INSERT OR REPLACE INTO telegram_links(chat_id,user_id,username,created) VALUES(?,?,?,?)",
+                  (str(chat_id), tok["user_id"], (username or "")[:64], datetime.utcnow().isoformat()))
+                q("DELETE FROM tokens WHERE token=?", (code,))
+                _sqlite().commit()
+                _tg_send(chat_id, "✅ <b>Linked!</b> Your Telegram is now connected to your MediAssist web account.\n\nSend a prescription photo anytime or type /schedule.")
+                return
+            _tg_send(chat_id, "⚠️ Invalid or expired link code. Generate a new code from your MediAssist web dashboard.")
+            return
+        _tg_send(
+            chat_id,
+            "👋 <b>Welcome to MediAssist Bot!</b>\n\n"
+            "• 📸 <b>Send a prescription photo</b> to scan and build your medicine schedule\n"
+            "• 📋 /schedule — View active medicines &amp; upcoming doses\n"
+            "• 💊 /taken — Mark your next due dose as taken\n"
+            "• ⏭️ /skip — Skip your next due dose\n"
+            "• 🔗 /link &lt;CODE&gt; — Connect your MediAssist web account"
+        )
+        return
+
+    if low.startswith("/help"):
+        _tg_send(
+            chat_id,
+            "<b>MediAssist Commands:</b>\n"
+            "• Send any prescription photo to extract medicines\n"
+            "• /schedule — View today's schedule\n"
+            "• /taken [medicine] — Mark dose as taken\n"
+            "• /skip [medicine] — Mark dose as skipped\n"
+            "• /link &lt;CODE&gt; — Link web account"
+        )
+        return
+
+    if low.startswith("/schedule") or "schedule" in low or "medicine" in low:
+        _tg_send(chat_id, _tg_format_schedule(uid))
+        return
+
+    if low.startswith("/taken") or "taken" in low or "took" in low:
+        now_s = datetime.now().strftime("%Y-%m-%d %H:%M")
+        due_rows = q(
+            "SELECT d.id,d.due,m.name FROM doses d JOIN medicines m ON m.id=d.med_id "
+            "WHERE d.user_id=? AND d.status='pending' AND d.due<=? ORDER BY d.due LIMIT 10",
+            (uid, now_s),
+        ).fetchall()
+        if not due_rows:
+            _tg_send(chat_id, "No pending due doses right now.")
+            return
+        target = due_rows[0]
+        for r in due_rows:
+            if r["name"].lower() in low:
+                target = r
+                break
+        q("UPDATE doses SET status='taken' WHERE id=? AND user_id=?", (target["id"], uid))
+        _sqlite().commit()
+        _tg_send(chat_id, f"✅ Marked <b>{target['name']}</b> ({target['due'][11:]}) as <b>taken</b>.")
+        return
+
+    if low.startswith("/skip") or "skip" in low:
+        now_s = datetime.now().strftime("%Y-%m-%d %H:%M")
+        due_rows = q(
+            "SELECT d.id,d.due,m.name FROM doses d JOIN medicines m ON m.id=d.med_id "
+            "WHERE d.user_id=? AND d.status='pending' AND d.due<=? ORDER BY d.due LIMIT 10",
+            (uid, now_s),
+        ).fetchall()
+        if not due_rows:
+            _tg_send(chat_id, "No pending due doses to skip right now.")
+            return
+        target = due_rows[0]
+        for r in due_rows:
+            if r["name"].lower() in low:
+                target = r
+                break
+        q("UPDATE doses SET status='skipped' WHERE id=? AND user_id=?", (target["id"], uid))
+        _sqlite().commit()
+        _tg_send(chat_id, f"⏭️ Marked <b>{target['name']}</b> ({target['due'][11:]}) as <b>skipped</b>.")
+        return
+
+    _tg_send(
+        chat_id,
+        "Send a <b>prescription photo</b> to scan it, or use /schedule, /taken, /skip, or /help."
+    )
+
+
+@app.post("/api/telegram/webhook")
+@limiter.limit("120 per minute")
+def telegram_webhook():
+    secret = os.getenv("TELEGRAM_WEBHOOK_SECRET", "").strip()
+    if secret and request.headers.get("X-Telegram-Bot-Api-Secret-Token", "") != secret:
+        return jsonify(error="Forbidden"), 403
+
+    update = request.get_json(silent=True) or {}
+
+    # 1. Inline button callbacks
+    cb = update.get("callback_query")
+    if cb:
+        cb_id = cb.get("id")
+        data = cb.get("data", "")
+        msg = cb.get("message") or {}
+        chat_id = (msg.get("chat") or {}).get("id")
+        username = (cb.get("from") or {}).get("username")
+        if chat_id:
+            uid = _tg_resolve_user(chat_id, username)
+            if data == "save_rx":
+                draft = q("SELECT raw,medicines FROM telegram_drafts WHERE chat_id=?", (str(chat_id),)).fetchone()
+                if not draft:
+                    _tg_api("answerCallbackQuery", {"callback_query_id": cb_id, "text": "Draft expired. Please resend photo."})
+                else:
+                    meds = json.loads(draft["medicines"])
+                    parsed_meds = [
+                        (m["name"], m.get("strength", ""), m.get("freq", ""), m["times"], int(m.get("days") or 5), float(m.get("confidence", 1.0)))
+                        for m in meds
+                    ]
+                    _commit_prescription(uid, draft["raw"], parsed_meds)
+                    q("DELETE FROM telegram_drafts WHERE chat_id=?", (str(chat_id),))
+                    _sqlite().commit()
+                    _tg_api("answerCallbackQuery", {"callback_query_id": cb_id, "text": "Schedule saved!"})
+                    _tg_send(chat_id, f"✅ <b>Saved {len(parsed_meds)} medicine(s) to your schedule!</b>\nUse /schedule anytime to view.")
+            elif data == "discard_rx":
+                q("DELETE FROM telegram_drafts WHERE chat_id=?", (str(chat_id),))
+                _sqlite().commit()
+                _tg_api("answerCallbackQuery", {"callback_query_id": cb_id, "text": "Discarded."})
+                _tg_send(chat_id, "🗑️ Prescription draft discarded.")
+            elif data.startswith("dose_taken:") or data.startswith("dose_skip:"):
+                action, did = data.split(":", 1)
+                new_status = "taken" if action == "dose_taken" else "skipped"
+                if did.isdigit():
+                    q("UPDATE doses SET status=? WHERE id=? AND user_id=?", (new_status, int(did), uid))
+                    _sqlite().commit()
+                _tg_api("answerCallbackQuery", {"callback_query_id": cb_id, "text": f"Marked {new_status}!"})
+                _tg_send(chat_id, f"{'✅' if new_status == 'taken' else '⏭️'} Dose marked as <b>{new_status}</b>.")
+        return jsonify(ok=True)
+
+    # 2. Standard messages (photo, voice, text)
+    msg = update.get("message")
+    if not msg:
+        return jsonify(ok=True)
+
+    chat_id = (msg.get("chat") or {}).get("id")
+    if not chat_id:
+        return jsonify(ok=True)
+    username = (msg.get("from") or {}).get("username")
+    uid = _tg_resolve_user(chat_id, username)
+
+    photos = msg.get("photo")
+    doc = msg.get("document")
+    file_id = None
+    if photos:
+        file_id = photos[-1].get("file_id")
+    elif doc and str(doc.get("mime_type", "")).startswith("image/"):
+        file_id = doc.get("file_id")
+
+    if file_id:
+        _tg_send(chat_id, "🔍 Reading your prescription...")
+        img_bytes = _tg_download_file(file_id)
+        if not img_bytes:
+            _tg_send(chat_id, "⚠️ Could not download image from Telegram. Please try again.")
+            return jsonify(ok=True)
+        raw, meds, err = _extract_medicines_from_bytes(img_bytes)
+        if err or not meds:
+            _tg_send(chat_id, "⚠️ No medicines detected. Please send a clearer, well-lit photo of the prescription.")
+            return jsonify(ok=True)
+        q("INSERT OR REPLACE INTO telegram_drafts(chat_id,raw,medicines,created) VALUES(?,?,?,?)",
+          (str(chat_id), raw or "", json.dumps(meds), datetime.utcnow().isoformat()))
+        _sqlite().commit()
+        lines = ["<b>Detected Medicines:</b>\n"]
+        for i, m in enumerate(meds, 1):
+            st = f" {m['strength']}" if m.get("strength") else ""
+            lines.append(f"{i}. <b>{m['name']}</b>{st} — {', '.join(m['times'])} ({m['days']}d)")
+        lines.append("\nTap <b>Save Schedule</b> below to confirm:")
+        kb = {"inline_keyboard": [[
+            {"text": "✅ Save Schedule", "callback_data": "save_rx"},
+            {"text": "❌ Discard", "callback_data": "discard_rx"},
+        ]]}
+        _tg_send(chat_id, "\n".join(lines), reply_markup=kb)
+        return jsonify(ok=True)
+
+    voice = msg.get("voice")
+    if voice:
+        gemini_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
+        if not gemini_key:
+            _tg_send(chat_id, "🎙️ Voice note transcription requires `GEMINI_API_KEY` on the server. Please type /schedule, /taken, or /skip.")
+            return jsonify(ok=True)
+        audio_bytes = _tg_download_file(voice.get("file_id"))
+        if audio_bytes:
+            try:
+                b64 = base64.b64encode(audio_bytes).decode("utf-8")
+                url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key={gemini_key}"
+                payload = {
+                    "contents": [{"parts": [
+                        {"text": "Transcribe this voice command into plain text only."},
+                        {"inline_data": {"mime_type": "audio/ogg", "data": b64}},
+                    ]}],
+                    "generationConfig": {"temperature": 0.0, "maxOutputTokens": 120},
+                }
+                req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), headers={"Content-Type": "application/json"}, method="POST")
+                with urllib.request.urlopen(req, timeout=15) as resp:
+                    transcript = json.loads(resp.read().decode("utf-8"))["candidates"][0]["content"]["parts"][0]["text"].strip()
+                _tg_handle_text(chat_id, uid, transcript, username)
+                return jsonify(ok=True)
+            except Exception as ex:
+                app.logger.warning("Telegram voice error: %s", ex)
+        _tg_send(chat_id, "⚠️ Could not transcribe voice note. Please type /schedule or /taken.")
+        return jsonify(ok=True)
+
+    if msg.get("text"):
+        _tg_handle_text(chat_id, uid, msg["text"], username)
+
+    return jsonify(ok=True)
+
+
+@app.get("/api/telegram/status")
+@auth
+def telegram_status():
+    row = q("SELECT chat_id, username FROM telegram_links WHERE user_id=?", (session["uid"],)).fetchone()
+    return jsonify(
+        configured=bool(_tg_token()),
+        bot_username=os.getenv("TELEGRAM_BOT_USERNAME", "").strip().lstrip("@") or None,
+        linked=bool(row),
+        telegram_username=(row["username"] if row and row["username"] else None),
+    )
+
+
+@app.post("/api/telegram/link-code")
+@auth
+def telegram_link_code():
+    code = f"MA{secrets.randbelow(900000) + 100000}"
+    exp = (datetime.utcnow() + timedelta(minutes=10)).isoformat()
+    q("DELETE FROM tokens WHERE user_id=? AND kind='tg_link'", (session["uid"],))
+    q("INSERT INTO tokens(token,user_id,kind,expires) VALUES(?,?,?,?)", (code, session["uid"], "tg_link", exp))
+    _sqlite().commit()
+    bot_user = os.getenv("TELEGRAM_BOT_USERNAME", "").strip().lstrip("@")
+    deep_link = f"https://t.me/{bot_user}?start={code}" if bot_user else None
+    return jsonify(code=code, deep_link=deep_link, expires_minutes=10)
+
+
+@app.post("/api/telegram/unlink")
+@auth
+def telegram_unlink():
+    q("DELETE FROM telegram_links WHERE user_id=?", (session["uid"],))
+    _sqlite().commit()
+    return jsonify(ok=True)
+
+
+@app.post("/api/telegram/set-webhook")
+@auth
+def telegram_set_webhook():
+    if not _tg_token():
+        return jsonify(error="TELEGRAM_BOT_TOKEN is not configured on the server."), 400
+    base = (os.getenv("BASE_URL") or request.url_root.rstrip("/")).rstrip("/")
+    webhook_url = f"{base}/api/telegram/webhook"
+    payload = {"url": webhook_url}
+    secret = os.getenv("TELEGRAM_WEBHOOK_SECRET", "").strip()
+    if secret:
+        payload["secret_token"] = secret
+    res = _tg_api("setWebhook", payload)
+    if not res or not res.get("ok"):
+        return jsonify(error="Failed to register Telegram webhook.", details=res), 502
+    return jsonify(ok=True, webhook_url=webhook_url)
+
+
+@app.post("/api/telegram/notify-due")
+@limiter.limit("30 per minute")
+def telegram_notify_due():
+    """Dispatch due dose reminders to linked Telegram chats (callable by cron)."""
+    secret = os.getenv("TELEGRAM_WEBHOOK_SECRET", "").strip()
+    if secret and request.headers.get("X-Telegram-Bot-Api-Secret-Token", "") != secret:
+        return jsonify(error="Forbidden"), 403
+    if not _tg_token():
+        return jsonify(sent=0, note="TELEGRAM_BOT_TOKEN not set")
+    now_s = datetime.now().strftime("%Y-%m-%d %H:%M")
+    rows = q(
+        "SELECT d.id,d.due,m.name,m.strength,tl.chat_id FROM doses d "
+        "JOIN medicines m ON m.id=d.med_id "
+        "JOIN telegram_links tl ON tl.user_id=d.user_id "
+        "WHERE d.status='pending' AND d.due<=? ORDER BY d.due LIMIT 50",
+        (now_s,),
+    ).fetchall()
+    sent = 0
+    for r in rows:
+        st = f" {r['strength']}" if r["strength"] else ""
+        kb = {"inline_keyboard": [[
+            {"text": "✅ Taken", "callback_data": f"dose_taken:{r['id']}"},
+            {"text": "⏭️ Skip", "callback_data": f"dose_skip:{r['id']}"},
+        ]]}
+        if _tg_send(r["chat_id"], f"⏰ <b>Medicine Reminder:</b> Time for <b>{r['name']}</b>{st} ({r['due'][11:]})", reply_markup=kb):
+            sent += 1
+    return jsonify(sent=sent)
 
 @app.post("/api/log")
 def clientlog():
