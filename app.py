@@ -2,7 +2,7 @@
 MediAssist – AI-Powered Prescription Scanner & Medicine Reminder System
 Backend: Flask + Supabase (Auth + PostgreSQL) + Tesseract OCR + NLP parsing
 """
-import os, re, json, secrets, smtplib, traceback
+import os, re, json, base64, secrets, smtplib, traceback, urllib.request
 from datetime import datetime, timedelta
 from email.message import EmailMessage
 from functools import wraps
